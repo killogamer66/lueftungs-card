@@ -38,10 +38,8 @@ function evaluate(tIn, rhIn, tOut, rhOut, c) {
   const ahIn = absoluteHumidity(tIn, rhIn);
   const ahOut = absoluteHumidity(tOut, rhOut);
   const diff = ahIn - ahOut; // positiv = draußen trockener
-  // Relative Feuchte der Außenluft, sobald sie auf Raumtemperatur ist
-  const rhAfter = clamp((rhOut * saturation(tOut)) / saturation(tIn), 0, 100);
 
-  const base = { ahIn, ahOut, diff, rhAfter };
+  const base = { ahIn, ahOut, diff };
   const now = (strength, title, text) => ({ ...base, level: "now", score: 72 + 24 * clamp(strength, 0, 1), title, text });
   const maybe = (pos, title, text) => ({ ...base, level: "maybe", score: 37 + 26 * clamp(pos, 0, 1), title, text });
   const closed = (strength, title, text) => ({ ...base, level: "closed", score: 28 - 24 * clamp(strength, 0, 1), title, text });
@@ -71,8 +69,7 @@ function evaluate(tIn, rhIn, tOut, rhOut, c) {
   if (dry)
     return maybe(0.5, "Lüften möglich",
       "Die Raumluft ist trocken. Lüften macht sie nicht trockener.");
-  return maybe((rhIn - c.humidity_min) / Math.max(1, c.humidity_max - c.humidity_min), "Lüften möglich",
-    "Das Raumklima ist in Ordnung. Lüften für frische Luft geht, ist aber nicht nötig.");
+  return maybe((rhIn - c.humidity_min) / Math.max(1, c.humidity_max - c.humidity_min), "Lüften möglich", "");
 }
 
 /* ---------- Werte aus Home Assistant lesen ---------- */
@@ -169,7 +166,6 @@ const TEMPLATE = `
   th, td { padding: 7px 0; }
   tbody tr { border-top: 1px solid var(--divider-color); }
   tbody td { font-weight: 500; white-space: nowrap; padding-left: 12px; }
-  .after { font-size: 13px; line-height: 1.45; color: var(--secondary-text-color); margin: 8px 0 0; }
   .message { font-size: 14px; line-height: 1.5; margin: 12px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
   [hidden] { display: none !important; }
   @media (prefers-reduced-motion: reduce) { .needle, .zone { transition: none; } }
@@ -195,7 +191,6 @@ const TEMPLATE = `
         <tr><th>Wasser in der Luft</th><td id="ahIn"></td><td id="ahOut"></td></tr>
       </tbody>
     </table>
-    <p class="after"></p>
   </div>
 </ha-card>`;
 
@@ -322,15 +317,13 @@ class LueftungsCard extends HTMLElement {
     $("svg").setAttribute("aria-label", `Lüftungsskala: ${r.title}`);
     $(".title").textContent = r.title;
     $(".text").textContent = r.text;
+    $(".text").hidden = !r.text;
     $("#tIn").textContent = temp(tIn);
     $("#tOut").textContent = temp(tOut);
     $("#rhIn").textContent = `${fmt(rhIn, 0)} %`;
     $("#rhOut").textContent = `${fmt(rhOut, 0)} %`;
     $("#ahIn").textContent = `${fmt(r.ahIn, 1)} g/m³`;
     $("#ahOut").textContent = `${fmt(r.ahOut, 1)} g/m³`;
-    $(".after").textContent = r.rhAfter >= 100
-      ? "Die Außenluft würde in deinem Raum abkühlen und Kondenswasser bilden."
-      : `Die Außenluft hätte bei deiner Raumtemperatur ${fmt(r.rhAfter, 0)} % Luftfeuchtigkeit.`;
   }
 }
 
