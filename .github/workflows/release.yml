@@ -1,0 +1,33 @@
+# Legt bei jeder Änderung an der Karte automatisch die nächste Version an
+# (1.0 -> 1.1 -> 1.2 ...). HACS zeigt diese Nummer als Version an.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [lueftungs-card.js]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Nächste Version veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          last=$(gh release list --limit 100 --json tagName --jq '.[].tagName' \
+            | { grep -E '^[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
+          if [ -z "$last" ]; then
+            next=1.0
+          else
+            next="${last%.*}.$(( ${last#*.} + 1 ))"
+          fi
+          gh release create "$next" --target "$GITHUB_SHA" --title "$next" --generate-notes
