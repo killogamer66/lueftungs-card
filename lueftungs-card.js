@@ -99,6 +99,20 @@ function readValue(hass, entityId, kind) {
   return kind === "temperature" && unit === "°F" ? ((value - 32) * 5) / 9 : value;
 }
 
+// Passenden Messwert eines Geräts finden. Diagnosewerte (z. B. Chip-Temperatur)
+// und ausgeblendete Entitäten zählen nicht.
+function findEntity(hass, deviceId, kind) {
+  const ids = Object.values(hass.entities || {})
+    .filter((e) => e.device_id === deviceId && !e.entity_category && !e.hidden)
+    .map((e) => e.entity_id);
+  const attributes = (id) => hass.states[id]?.attributes || {};
+  return (
+    ids.find((id) => id.startsWith("sensor.") && attributes(id).device_class === kind) ||
+    ids.find((id) => id.startsWith("climate.") && attributes(id)[`current_${kind}`] != null) ||
+    ids.find((id) => id.startsWith("weather.") && attributes(id)[kind] != null)
+  );
+}
+
 /* ---------- Karte ---------- */
 
 const ENTITIES = [
@@ -108,8 +122,13 @@ const ENTITIES = [
   ["outdoor_humidity", "humidity", "Luftfeuchtigkeit außen"],
 ];
 
+// "indoor_temperature" -> "indoor_device"
+const deviceKey = (key) => `${key.split("_")[0]}_device`;
+
 const LABELS = {
   name: "Name",
+  indoor_device: "Gerät drinnen",
+  outdoor_device: "Gerät draußen (Sensor oder Wetterdienst)",
   humidity_min: "Untere Feuchtegrenze (%)",
   humidity_max: "Obere Feuchtegrenze (%)",
   temp_max: "Zu warm ab (°C)",
@@ -182,30 +201,42 @@ const TEMPLATE = `
 
 class LueftungsCard extends HTMLElement {
   static getStubConfig(hass) {
-    const find = (cls) =>
-      Object.keys(hass.states).find((id) => id.startsWith("sensor.") && hass.states[id].attributes.device_class === cls) || "";
-    const weather = Object.keys(hass.states).find((id) => id.startsWith("weather.")) || "";
-    return {
-      indoor_temperature: find("temperature"),
-      indoor_humidity: find("humidity"),
-      outdoor_temperature: weather,
-      outdoor_humidity: weather,
-    };
+    const devices = [...new Set(Object.values(hass.entities || {}).map((e) => e.device_id).filter(Boolean))];
+    const complete = (domain) =>
+      devices.find((d) => ["temperature", "humidity"].every((kind) => findEntity(hass, d, kind)?.startsWith(`${domain}.`)));
+    return { indoor_device: complete("sensor") || "", outdoor_device: complete("weather") || "" };
   }
 
   static getConfigForm() {
+    const device = (name) => ({
+      name,
+      selector: {
+        device: {
+          entity: [
+            { domain: "sensor", device_class: "temperature" },
+            { domain: "sensor", device_class: "humidity" },
+            { domain: "climate" },
+            { domain: "weather" },
+          ],
+        },
+      },
+    });
     const entity = ([name, kind]) => ({
       name,
-      required: true,
       selector: { entity: { filter: [{ domain: "sensor", device_class: kind }, { domain: "weather" }, { domain: "climate" }] } },
     });
     const number = (name, min, max, step) => ({ name, selector: { number: { min, max, step, mode: "box" } } });
     return {
       schema: [
         { name: "name", selector: { text: {} } },
-        ...ENTITIES.map(entity),
+        device("indoor_device"),
+        device("outdoor_device"),
         {
-          type: "grid", name: "", schema: [
+          type: "expandable", name: "", flatten: true, title: "Einzelne Sensoren wählen (optional)",
+          schema: ENTITIES.map(entity),
+        },
+        {
+          type: "expandable", name: "", flatten: true, title: "Grenzwerte", schema: [
             number("humidity_min", 0, 100, 1),
             number("humidity_max", 0, 100, 1),
             number("temp_max", 15, 40, 0.5),
@@ -227,6 +258,7 @@ class LueftungsCard extends HTMLElement {
     if (merged.humidity_min >= merged.humidity_max) throw new Error("humidity_min muss kleiner als humidity_max sein");
     this._config = merged;
     this._seen = undefined;
+    this._resolved = undefined;
     this._render();
   }
 
@@ -238,13 +270,25 @@ class LueftungsCard extends HTMLElement {
   getCardSize() { return 7; }
   getGridOptions() { return { columns: 12, min_columns: 6 }; }
 
+  // Einzeln gewählte Sensoren haben Vorrang vor dem Gerät
+  _entityIds() {
+    const c = this._config;
+    const hass = this._hass;
+    if (this._resolved && this._registry === hass.entities) return this._resolved;
+    const ids = ENTITIES.map(([key, kind]) => c[key] || (c[deviceKey(key)] && findEntity(hass, c[deviceKey(key)], kind)));
+    this._registry = hass.entities;
+    this._resolved = ids.every(Boolean) ? ids : undefined; // Fehlendes beim nächsten Mal erneut suchen
+    return ids;
+  }
+
   _render() {
     const c = this._config;
     const hass = this._hass;
     if (!c || !hass) return;
 
     // hass ändert sich ständig – nur bei neuen Werten der eigenen Sensoren zeichnen
-    const seen = ENTITIES.map(([key]) => hass.states[c[key]]);
+    const ids = this._entityIds();
+    const seen = ids.map((id) => hass.states[id]);
     if (this._seen && seen.every((s, i) => s === this._seen[i])) return;
     this._seen = seen;
 
@@ -252,9 +296,12 @@ class LueftungsCard extends HTMLElement {
     const $ = (sel) => this.shadowRoot.querySelector(sel);
     $(".name").textContent = c.name;
 
-    const values = ENTITIES.map(([key, kind]) => (c[key] ? readValue(hass, c[key], kind) : NaN));
-    const problems = ENTITIES.filter((_, i) => !Number.isFinite(values[i]))
-      .map(([key, , label]) => (c[key] ? `${label}: kein Wert von ${c[key]}` : `${label}: noch kein Sensor gewählt`));
+    const values = ENTITIES.map(([, kind], i) => (ids[i] ? readValue(hass, ids[i], kind) : NaN));
+    const problems = ENTITIES.map(([key, , label], i) => {
+      if (Number.isFinite(values[i])) return "";
+      if (ids[i]) return `${label}: kein Wert von ${hass.states[ids[i]]?.attributes.friendly_name || ids[i]}`;
+      return `${label}: ${c[deviceKey(key)] ? "beim gewählten Gerät nicht gefunden" : "noch kein Gerät gewählt"}`;
+    }).filter(Boolean);
     $(".message").hidden = !problems.length;
     $(".content").hidden = !!problems.length;
     if (problems.length) {

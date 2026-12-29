@@ -28,7 +28,11 @@ Der CO₂-Gehalt wird nicht berücksichtigt. Für frische Luft sollte man auch b
 
 ## Konfiguration
 
-Die Karte lässt sich im Dashboard-Editor einrichten oder per YAML:
+Im Dashboard-Editor wählst du ein Gerät für drinnen und eines für draußen aus. Temperatur und Luftfeuchtigkeit findet die Karte selbst. Für draußen geht auch ein Wetterdienst.
+
+Kommen die Werte von verschiedenen Geräten oder hat ein Gerät mehrere Temperatursensoren, wähle sie unter **Einzelne Sensoren wählen** aus. Diese Auswahl hat Vorrang vor dem Gerät.
+
+Per YAML geht es mit den einzelnen Sensoren:
 
 ```yaml
 type: custom:lueftungs-card
@@ -41,10 +45,12 @@ outdoor_humidity: weather.forecast_home
 
 | Option | Standard | Bedeutung |
 |---|---|---|
-| `indoor_temperature` | – | Innentemperatur (Pflicht) |
-| `indoor_humidity` | – | Luftfeuchtigkeit innen (Pflicht) |
-| `outdoor_temperature` | – | Außentemperatur (Pflicht) |
-| `outdoor_humidity` | – | Luftfeuchtigkeit außen (Pflicht) |
+| `indoor_device` | – | Gerät drinnen (wird vom Editor gesetzt) |
+| `outdoor_device` | – | Gerät draußen (wird vom Editor gesetzt) |
+| `indoor_temperature` | – | Innentemperatur, falls kein Gerät gewählt ist |
+| `indoor_humidity` | – | Luftfeuchtigkeit innen, falls kein Gerät gewählt ist |
+| `outdoor_temperature` | – | Außentemperatur, falls kein Gerät gewählt ist |
+| `outdoor_humidity` | – | Luftfeuchtigkeit außen, falls kein Gerät gewählt ist |
 | `name` | `Lüften` | Titel der Karte |
 | `humidity_min` | `40` | Darunter gilt die Raumluft als zu trocken (%) |
 | `humidity_max` | `60` | Darüber gilt sie als zu feucht (%) |
