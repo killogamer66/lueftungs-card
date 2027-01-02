@@ -1,5 +1,6 @@
 # Legt bei jeder Änderung an der Karte automatisch die nächste Version an
-# (1.0 -> 1.1 -> 1.2 ...). HACS zeigt diese Nummer als Version an.
+# (2.0 -> 2.1 -> 2.2 ...). HACS zeigt diese Nummer als Version an.
+# Für einen großen Sprung MAJOR erhöhen: Dann geht es mit 3.0 weiter.
 name: Release
 
 on:
@@ -19,14 +20,15 @@ jobs:
     steps:
       - name: Nächste Version veröffentlichen
         env:
+          MAJOR: "2"
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           last=$(gh release list --limit 100 --json tagName --jq '.[].tagName' \
-            | { grep -E '^[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
+            | { grep -E "^$MAJOR\.[0-9]+$" || true; } | sort -V | tail -n 1)
           if [ -z "$last" ]; then
-            next=1.0
+            next="$MAJOR.0"
           else
             next="${last%.*}.$(( ${last#*.} + 1 ))"
           fi

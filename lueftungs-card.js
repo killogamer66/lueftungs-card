@@ -5,6 +5,9 @@
  * Entscheidend ist nicht die relative Feuchte (%), sondern die absolute
  * Wassermenge in der Luft (g/m³): Kalte Luft mit 90 % ist oft viel trockener
  * als warme Luft mit 60 %.
+ *
+ * Misst das Gerät drinnen auch CO₂ oder Feinstaub (PM2,5), zählt das mit:
+ * Verbrauchte Luft muss raus, auch wenn es draußen feucht oder heiß ist.
  */
 
 const DEFAULTS = {
@@ -13,6 +16,8 @@ const DEFAULTS = {
   humidity_max: 60, // darüber gilt sie als zu feucht (%)
   temp_max: 25, // darüber wird Kühlen durch Lüften empfohlen (°C)
   min_diff: 1, // Unterschied in g/m³, ab dem Lüften etwas bringt
+  co2_max: 1000, // darüber ist die Luft verbraucht (ppm)
+  pm25_max: 25, // darüber ist zu viel Feinstaub in der Luft (µg/m³)
 };
 
 /* ---------- Physik & Entscheidung (ohne Oberfläche) ---------- */
@@ -30,11 +35,12 @@ const airingTime = (tOut) =>
   tOut < 5 ? "Etwa 5 Minuten" : tOut < 12 ? "Etwa 10 Minuten" : tOut < 18 ? "Etwa 15 Minuten" : "Etwa 30 Minuten";
 
 /**
+ * Urteil nur nach Temperatur und Feuchte.
  * Liefert level ("closed" | "maybe" | "now") und score 0–100.
  * Die Zeigerposition liegt immer in der Zone des Urteils:
  * closed 0–33, maybe 33–67, now 67–100.
  */
-function evaluate(tIn, rhIn, tOut, rhOut, c) {
+function evaluateClimate(tIn, rhIn, tOut, rhOut, c) {
   const ahIn = absoluteHumidity(tIn, rhIn);
   const ahOut = absoluteHumidity(tOut, rhOut);
   const diff = ahIn - ahOut; // positiv = draußen trockener
@@ -72,6 +78,43 @@ function evaluate(tIn, rhIn, tOut, rhOut, c) {
   return maybe((rhIn - c.humidity_min) / Math.max(1, c.humidity_max - c.humidity_min), "Lüften möglich", "");
 }
 
+/**
+ * Gesamturteil. Luftwerte, die nicht gemessen werden, sind NaN und zählen
+ * nicht mit (jeder Vergleich mit NaN ist falsch).
+ */
+function evaluate(tIn, rhIn, tOut, rhOut, air, c) {
+  const climate = evaluateClimate(tIn, rhIn, tOut, rhOut, c);
+  const { co2, pmIn, pmOut } = air;
+  const highCo2 = co2 > c.co2_max;
+  const dustyOutside = pmOut > c.pm25_max && !(pmOut < pmIn);
+  const highDust = pmIn > c.pm25_max && !(pmOut >= pmIn);
+
+  if (highCo2 || highDust) {
+    const cause = highCo2 && highDust ? "Zu viel CO₂ und Feinstaub" : highCo2 ? "Zu viel CO₂" : "Zu viel Feinstaub";
+    const strength = Math.max(highCo2 ? co2 / c.co2_max - 1 : 0, highDust ? pmIn / c.pm25_max - 1 : 0);
+    const advice =
+      climate.level === "closed" || dustyOutside ? "Etwa 5 Minuten stoßlüften, dann Fenster wieder zu."
+        : climate.level === "now" ? climate.text
+          : `${airingTime(tOut)} querlüften.`;
+    return {
+      ...climate,
+      level: "now",
+      score: Math.max(climate.score, 72 + 24 * clamp(strength, 0, 1)),
+      title: "Jetzt lüften",
+      text: `${cause} in der Raumluft. ${advice}`,
+    };
+  }
+  if (dustyOutside && climate.level !== "closed")
+    return {
+      ...climate, level: "closed", score: 16, title: "Fenster zu lassen",
+      text: "Draußen ist viel Feinstaub in der Luft. Lüften würde ihn hereinholen.",
+    };
+  // Steigendes CO₂ schiebt den Zeiger schon vor dem Grenzwert Richtung „Jetzt lüften“
+  if (climate.level === "maybe" && co2 > 0)
+    return { ...climate, score: Math.max(climate.score, 37 + 26 * clamp((co2 - 500) / Math.max(1, c.co2_max - 500), 0, 1)) };
+  return climate;
+}
+
 /* ---------- Werte aus Home Assistant lesen ---------- */
 
 const num = (v) => (v === null || v === undefined || v === "" ? NaN : Number(v));
@@ -96,12 +139,15 @@ function readValue(hass, entityId, kind) {
   return kind === "temperature" && unit === "°F" ? ((value - 32) * 5) / 9 : value;
 }
 
-// Passenden Messwert eines Geräts finden. Diagnosewerte (z. B. Chip-Temperatur)
-// und ausgeblendete Entitäten zählen nicht.
-function findEntity(hass, deviceId, kind) {
-  const ids = Object.values(hass.entities || {})
+// Entitäten eines Geräts. Diagnosewerte (z. B. Chip-Temperatur) und
+// ausgeblendete Entitäten zählen nicht.
+const deviceEntities = (hass, deviceId) =>
+  Object.values(hass.entities || {})
     .filter((e) => e.device_id === deviceId && !e.entity_category && !e.hidden)
     .map((e) => e.entity_id);
+
+// Passenden Messwert unter den Entitäten eines Geräts finden
+function findEntity(hass, ids, kind) {
   const attributes = (id) => hass.states[id]?.attributes || {};
   return (
     ids.find((id) => id.startsWith("sensor.") && attributes(id).device_class === kind) ||
@@ -119,6 +165,14 @@ const ENTITIES = [
   ["outdoor_humidity", "humidity", "Luftfeuchtigkeit außen"],
 ];
 
+// Werden berücksichtigt, wenn vorhanden
+const OPTIONAL = [
+  ["indoor_co2", "carbon_dioxide", "CO₂ innen"],
+  ["indoor_pm25", "pm25", "Feinstaub (PM2,5) innen"],
+  ["outdoor_pm25", "pm25", "Feinstaub (PM2,5) außen"],
+];
+const ALL = [...ENTITIES, ...OPTIONAL];
+
 // "indoor_temperature" -> "indoor_device"
 const deviceKey = (key) => `${key.split("_")[0]}_device`;
 
@@ -130,7 +184,9 @@ const LABELS = {
   humidity_max: "Obere Feuchtegrenze (%)",
   temp_max: "Zu warm ab (°C)",
   min_diff: "Mindestunterschied (g/m³)",
-  ...Object.fromEntries(ENTITIES.map(([key, , label]) => [key, label])),
+  co2_max: "Zu viel CO₂ ab (ppm)",
+  pm25_max: "Zu viel Feinstaub ab (µg/m³)",
+  ...Object.fromEntries(ALL.map(([key, , label]) => [key, label])),
 };
 
 const polar = (score, r) => {
@@ -189,6 +245,8 @@ const TEMPLATE = `
         <tr><th>Temperatur</th><td id="tIn"></td><td id="tOut"></td></tr>
         <tr><th>Luftfeuchtigkeit</th><td id="rhIn"></td><td id="rhOut"></td></tr>
         <tr><th>Wasser in der Luft</th><td id="ahIn"></td><td id="ahOut"></td></tr>
+        <tr id="co2Row"><th>CO₂</th><td id="co2In"></td><td>–</td></tr>
+        <tr id="pmRow"><th>Feinstaub (PM2,5)</th><td id="pmIn"></td><td id="pmOut"></td></tr>
       </tbody>
     </table>
   </div>
@@ -198,7 +256,10 @@ class LueftungsCard extends HTMLElement {
   static getStubConfig(hass) {
     const devices = [...new Set(Object.values(hass.entities || {}).map((e) => e.device_id).filter(Boolean))];
     const complete = (domain) =>
-      devices.find((d) => ["temperature", "humidity"].every((kind) => findEntity(hass, d, kind)?.startsWith(`${domain}.`)));
+      devices.find((d) => {
+        const ids = deviceEntities(hass, d);
+        return ["temperature", "humidity"].every((kind) => findEntity(hass, ids, kind)?.startsWith(`${domain}.`));
+      });
     return { indoor_device: complete("sensor") || "", outdoor_device: complete("weather") || "" };
   }
 
@@ -220,6 +281,10 @@ class LueftungsCard extends HTMLElement {
       name,
       selector: { entity: { filter: [{ domain: "sensor", device_class: kind }, { domain: "weather" }, { domain: "climate" }] } },
     });
+    const airSensor = ([name, kind]) => ({
+      name,
+      selector: { entity: { filter: [{ domain: "sensor", device_class: kind }] } },
+    });
     const number = (name, min, max, step) => ({ name, selector: { number: { min, max, step, mode: "box" } } });
     return {
       schema: [
@@ -228,7 +293,7 @@ class LueftungsCard extends HTMLElement {
         device("outdoor_device"),
         {
           type: "expandable", name: "", flatten: true, title: "Einzelne Sensoren wählen (optional)",
-          schema: ENTITIES.map(entity),
+          schema: [...ENTITIES.map(entity), ...OPTIONAL.map(airSensor)],
         },
         {
           type: "expandable", name: "", flatten: true, title: "Grenzwerte", schema: [
@@ -236,6 +301,8 @@ class LueftungsCard extends HTMLElement {
             number("humidity_max", 0, 100, 1),
             number("temp_max", 15, 40, 0.5),
             number("min_diff", 0, 10, 0.1),
+            number("co2_max", 500, 5000, 50),
+            number("pm25_max", 1, 500, 1),
           ],
         },
       ],
@@ -246,14 +313,14 @@ class LueftungsCard extends HTMLElement {
   setConfig(config) {
     const merged = { ...DEFAULTS };
     for (const [k, v] of Object.entries(config)) if (v !== null && v !== undefined && v !== "") merged[k] = v;
-    for (const k of ["humidity_min", "humidity_max", "temp_max", "min_diff"]) {
+    for (const k of Object.keys(DEFAULTS).filter((k) => k !== "name")) {
       merged[k] = Number(merged[k]);
       if (Number.isNaN(merged[k])) throw new Error(`${k} muss eine Zahl sein`);
     }
     if (merged.humidity_min >= merged.humidity_max) throw new Error("humidity_min muss kleiner als humidity_max sein");
     this._config = merged;
     this._seen = undefined;
-    this._resolved = undefined;
+    this._registry = undefined;
     this._render();
   }
 
@@ -269,11 +336,13 @@ class LueftungsCard extends HTMLElement {
   _entityIds() {
     const c = this._config;
     const hass = this._hass;
-    if (this._resolved && this._registry === hass.entities) return this._resolved;
-    const ids = ENTITIES.map(([key, kind]) => c[key] || (c[deviceKey(key)] && findEntity(hass, c[deviceKey(key)], kind)));
-    this._registry = hass.entities;
-    this._resolved = ids.every(Boolean) ? ids : undefined; // Fehlendes beim nächsten Mal erneut suchen
-    return ids;
+    if (!this._registry || this._registry !== hass.entities) {
+      this._registry = hass.entities;
+      this._devices = {};
+      for (const key of ["indoor_device", "outdoor_device"])
+        this._devices[key] = c[key] ? deviceEntities(hass, c[key]) : [];
+    }
+    return ALL.map(([key, kind]) => c[key] || findEntity(hass, this._devices[deviceKey(key)], kind));
   }
 
   _render() {
@@ -291,7 +360,7 @@ class LueftungsCard extends HTMLElement {
     const $ = (sel) => this.shadowRoot.querySelector(sel);
     $(".name").textContent = c.name;
 
-    const values = ENTITIES.map(([, kind], i) => (ids[i] ? readValue(hass, ids[i], kind) : NaN));
+    const values = ALL.map(([, kind], i) => (ids[i] ? readValue(hass, ids[i], kind) : NaN));
     const problems = ENTITIES.map(([key, , label], i) => {
       if (Number.isFinite(values[i])) return "";
       if (ids[i]) return `${label}: kein Wert von ${hass.states[ids[i]]?.attributes.friendly_name || ids[i]}`;
@@ -304,8 +373,8 @@ class LueftungsCard extends HTMLElement {
       return;
     }
 
-    const [tIn, rhIn, tOut, rhOut] = values;
-    const r = evaluate(tIn, rhIn, tOut, rhOut, c);
+    const [tIn, rhIn, tOut, rhOut, co2, pmIn, pmOut] = values;
+    const r = evaluate(tIn, rhIn, tOut, rhOut, { co2, pmIn, pmOut }, c);
 
     const lang = hass.locale?.language || "de";
     const fmt = (v, digits) => v.toLocaleString(lang, { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -324,6 +393,14 @@ class LueftungsCard extends HTMLElement {
     $("#rhOut").textContent = `${fmt(rhOut, 0)} %`;
     $("#ahIn").textContent = `${fmt(r.ahIn, 1)} g/m³`;
     $("#ahOut").textContent = `${fmt(r.ahOut, 1)} g/m³`;
+
+    const optional = (v, unit) => (Number.isFinite(v) ? `${fmt(v, 0)} ${unit}` : "–");
+    const [co2Id, pmInId, pmOutId] = ids.slice(ENTITIES.length);
+    $("#co2Row").hidden = !co2Id;
+    $("#pmRow").hidden = !pmInId && !pmOutId;
+    $("#co2In").textContent = optional(co2, "ppm");
+    $("#pmIn").textContent = optional(pmIn, "µg/m³");
+    $("#pmOut").textContent = optional(pmOut, "µg/m³");
   }
 }
 

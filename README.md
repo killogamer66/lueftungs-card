@@ -6,13 +6,15 @@ Eine Dashboard-Karte für Home Assistant, die Innen- und Außenluft vergleicht u
 
 Verglichen wird nicht die relative Feuchte (%), sondern die Wassermenge in der Luft (g/m³). Kalte Luft mit 85 % enthält oft viel weniger Wasser als Zimmerluft mit 60 %.
 
+Misst das Gerät drinnen auch CO₂ oder Feinstaub (PM2,5), erkennt die Karte das automatisch und berücksichtigt es.
+
 | Anzeige | Bedeutung |
 |---|---|
-| **Jetzt lüften** | Drinnen zu feucht und draußen trockener, oder drinnen zu warm und draußen kühler |
+| **Jetzt lüften** | Drinnen zu feucht und draußen trockener, oder drinnen zu warm und draußen kühler, oder zu viel CO₂ oder Feinstaub in der Raumluft |
 | **Möglich** | Das Raumklima passt, Lüften ist nur für frische Luft sinnvoll |
-| **Zu lassen** | Lüften würde den Raum feuchter, heißer oder zu trocken machen |
+| **Zu lassen** | Lüften würde den Raum feuchter, heißer oder zu trocken machen, oder draußen ist viel Feinstaub |
 
-Der CO₂-Gehalt wird nicht berücksichtigt. Für frische Luft sollte man auch bei „Zu lassen“ ab und zu kurz lüften.
+Zu viel CO₂ geht vor: Ist es draußen gleichzeitig feucht oder heiß, empfiehlt die Karte kurzes Stoßlüften. Ohne CO₂-Sensor sollte man für frische Luft auch bei „Zu lassen“ ab und zu kurz lüften.
 
 ## Installation über HACS
 
@@ -51,10 +53,15 @@ outdoor_humidity: weather.forecast_home
 | `indoor_humidity` | – | Luftfeuchtigkeit innen, falls kein Gerät gewählt ist |
 | `outdoor_temperature` | – | Außentemperatur, falls kein Gerät gewählt ist |
 | `outdoor_humidity` | – | Luftfeuchtigkeit außen, falls kein Gerät gewählt ist |
+| `indoor_co2` | – | CO₂-Sensor innen (optional) |
+| `indoor_pm25` | – | Feinstaubsensor innen (optional) |
+| `outdoor_pm25` | – | Feinstaubsensor außen (optional) |
 | `name` | `Lüften` | Titel der Karte |
 | `humidity_min` | `40` | Darunter gilt die Raumluft als zu trocken (%) |
 | `humidity_max` | `60` | Darüber gilt sie als zu feucht (%) |
 | `temp_max` | `25` | Darüber gilt der Raum als zu warm (°C) |
 | `min_diff` | `1` | Unterschied, ab dem Lüften etwas bringt (g/m³) |
+| `co2_max` | `1000` | Darüber gilt die Luft als verbraucht (ppm) |
+| `pm25_max` | `25` | Darüber ist zu viel Feinstaub in der Luft (µg/m³) |
 
 Unterstützt werden `sensor`-, `weather`- und `climate`-Entitäten.
